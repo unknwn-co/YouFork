@@ -1,0 +1,54 @@
+/// Feature registration: later phases (downloads, sign-in, SponsorBlock, cast, updates) plug their routes, menu
+/// entries, settings sections and startup providers in here, so the core screens don't import them directly.
+library;
+
+import 'package:flutter_riverpod/misc.dart' show ProviderListenable;
+
+import 'package:go_router/go_router.dart';
+import 'package:material_symbols_icons/symbols.dart';
+
+import 'features/account/account.dart';
+import 'features/downloads/downloads.dart';
+import 'features/remote_config.dart';
+import 'features/settings/settings_screen.dart';
+import 'features/sponsorblock/sponsorblock.dart';
+import 'features/subscriptions/import_export.dart';
+import 'features/subscriptions/subscriptions_screen.dart';
+import 'features/watch/seek_bar.dart';
+import 'features/you/you_screen.dart';
+import 'ui/router.dart';
+import 'ui/widgets/video_menu.dart';
+
+/// Providers watched from the app root so they're created (and hook themselves in) at startup.
+final rootProviders = <ProviderListenable<Object?>>[];
+
+void registerFeatures() {
+  // Client fixes without a release.
+  rootProviders.add(remoteConfigProvider);
+
+  // SponsorBlock: skipping, the seek bar colours, and its settings.
+  rootProviders.add(sbSkipperProvider);
+  seekBarSegments = sbSeekBarSegments;
+  settingsExtraSections.add(sponsorBlockSettings);
+
+  // Downloads: the ⋮ entry and watch-page pill, the Downloads page, and syncing with the Android jobs.
+  rootProviders.add(downloadManagerProvider);
+  downloadStarter = startDownload;
+  downloadPillBuilder = downloadPill;
+  extraDetailRoutes.add(() => GoRoute(path: 'downloads', builder: (_, _) => const DownloadsScreen()));
+  youExtraEntries.add((icon: Symbols.download, label: 'Downloads', onTap: openDownloads));
+
+  // Optional Google sign-in: the You header, the sign-in sheet, account lists, and syncing likes/subscriptions.
+  rootProviders.add(authProvider);
+  youHeaderBuilder = accountHeader;
+  extraDetailRoutes.add(
+    () => GoRoute(
+      path: 'account/:id',
+      builder: (_, s) =>
+          AccountFeedScreen(browseId: s.pathParameters['id']!, title: s.uri.queryParameters['title'] ?? ''),
+    ),
+  );
+
+  // Import / export subscriptions (Google Takeout, NewPipe).
+  ChannelsScreen.extraActions.add(subscriptionsMenu);
+}
