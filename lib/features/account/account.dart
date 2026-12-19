@@ -30,6 +30,22 @@ class AuthState {
 const _cookieKey = 'yt_cookie';
 const _cookies = MethodChannel('youpipe/cookies');
 
+Future<void> restoreYouTubeSession(InnerTube yt) async {
+  final saved = await const FlutterSecureStorage().read(key: _cookieKey);
+  yt.channelSession = (0, null);
+  if (saved == null || !saved.startsWith('{')) {
+    yt.cookie = saved;
+    return;
+  }
+  try {
+    final session = jsonDecode(saved) as Map<String, dynamic>;
+    yt.cookie = session['cookie'] as String?;
+    yt.channelSession = (session['index'] as int? ?? 0, session['pageId'] as String?);
+  } on FormatException {
+    yt.cookie = null;
+  }
+}
+
 /// Google sign-in (docs/account.md). Optional: everything works signed out. The session cookie lives in encrypted
 /// storage and is handed to InnerTube.
 final authProvider = AsyncNotifierProvider<AuthController, AuthState>(AuthController.new);
@@ -41,19 +57,7 @@ class AuthController extends AsyncNotifier<AuthState> {
 
   @override
   Future<AuthState> build() async {
-    final saved = await _storage.read(key: _cookieKey);
-    if (saved != null && saved.startsWith('{')) {
-      try {
-        final session = jsonDecode(saved) as Map<String, dynamic>;
-        _yt.cookie = session['cookie'] as String?;
-        _yt.channelSession = (session['index'] as int? ?? 0, session['pageId'] as String?);
-      } on FormatException {
-        _yt.cookie = null;
-      }
-    } else {
-      _yt.cookie = saved;
-      _yt.channelSession = (0, null);
-    }
+    await restoreYouTubeSession(_yt);
     _hookSync();
     if (!_yt.signedIn) return const AuthState();
     _yt.visitorData = null;
@@ -209,7 +213,7 @@ class AuthController extends AsyncNotifier<AuthState> {
 /// Start from YouTube and let it choose the Google sign-in flow, as in the AudioVerse browser.
 const _loginUrl = 'https://www.youtube.com/signin?next=%2F';
 
-Future<void> _showSignIn(BuildContext context) async {
+Future<void> showYouTubeSignIn(BuildContext context) async {
   final signedIn = await showModalBottomSheet<bool>(
     context: context,
     useRootNavigator: true,
@@ -501,7 +505,7 @@ Widget accountHeader(BuildContext context, WidgetRef ref) {
                 ),
                 const SizedBox(height: 8),
                 OutlinedButton.icon(
-                  onPressed: () => _showSignIn(context),
+                  onPressed: () => showYouTubeSignIn(context),
                   style: OutlinedButton.styleFrom(
                     shape: const StadiumBorder(),
                     foregroundColor: c.link,
@@ -517,6 +521,28 @@ Widget accountHeader(BuildContext context, WidgetRef ref) {
       ),
     );
   }
+  Future<void> switchAccount() async {
+    final changed = await showModalBottomSheet<bool>(
+      context: context,
+      useRootNavigator: true,
+      isScrollControlled: true,
+      isDismissible: false,
+      enableDrag: false,
+      builder: (_) => _AccountSwitchSheet(active: account),
+    );
+    if (changed == true && context.mounted) showSnack(context, context.vv('Channel updated'));
+  }
+
+  Future<void> viewChannel(String handle) async {
+    final id = await ref.read(innerTubeProvider).resolveChannelHandle(handle).catchError((Object _) => null);
+    if (!context.mounted || ref.read(authProvider).value?.account?.handle != handle) return;
+    if (id == null) {
+      showSnack(context, context.vv('Could not open your channel'));
+    } else {
+      openChannel(context, ref, id);
+    }
+  }
+
   void open(String browseId, String title) =>
       context.push('${branchPrefix(context)}/account/$browseId?title=${Uri.encodeQueryComponent(title)}');
   return Column(
@@ -530,17 +556,7 @@ Widget accountHeader(BuildContext context, WidgetRef ref) {
               tooltip: context.vv('Switch account'),
               padding: EdgeInsets.zero,
               icon: Avatar(account?.photo, size: 72, name: account?.name),
-              onPressed: () async {
-                final changed = await showModalBottomSheet<bool>(
-                  context: context,
-                  useRootNavigator: true,
-                  isScrollControlled: true,
-                  isDismissible: false,
-                  enableDrag: false,
-                  builder: (_) => _AccountSwitchSheet(active: account),
-                );
-                if (changed == true && context.mounted) showSnack(context, 'Canal actualizado');
-              },
+              onPressed: switchAccount,
             ),
             const SizedBox(width: 16),
             Expanded(
@@ -573,9 +589,32 @@ Widget accountHeader(BuildContext context, WidgetRef ref) {
           ],
         ),
       ),
-      const Padding(
-        padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
-        child: Text('Your YouTube account', style: YtText.sectionTitle),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: Row(
+          children: [
+            Expanded(
+              child: FilledButton(
+                onPressed: switch (account?.handle) {
+                  final handle? when handle.startsWith('@') => () => viewChannel(handle),
+                  _ => null,
+                },
+                child: Text(context.vv('View channel'), textAlign: TextAlign.center),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: FilledButton.tonal(
+                onPressed: switchAccount,
+                child: Text(context.vv('Switch account'), textAlign: TextAlign.center),
+              ),
+            ),
+          ],
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+        child: Text(context.vv('Your YouTube account'), style: YtText.sectionTitle),
       ),
       ListTile(
         leading: const Icon(Symbols.history, weight: 300),

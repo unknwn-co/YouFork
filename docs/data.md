@@ -28,7 +28,7 @@
 
 ## Subscriptions feed (`lib/data/subscriptions_feed.dart`)
 
-The signed-in Subscriptions tab reads uploads and its channel list directly from YouTube for the active channel. If the account feed has no videos, it reads the public RSS feeds of those same channels without saving them to the local library. The local feed below supplies the signed-out view and the local Home mix.
+The signed-in Subscriptions tab reads uploads and its channel list directly from YouTube for the active channel. If the account feed has no videos, it reads the public RSS feeds of those same channels without saving them to the local library. The account feed is prepared in memory after sign-in restoration, and RSS results appear as batches arrive. Each RSS batch is matched by video ID to the duration badges from the same channel’s Videos tab before rendering. The signed-out feed prepares durations for its first visible batch from the same source. The local feed below supplies the signed-out view and the local Home mix.
 
 - `refresh()` fetches each subscription's RSS, six channels at a time. It runs at most every 30 min unless forced (pull-to-refresh, subscribing).
 - `watch()` joins `FeedVideos` with `Subscriptions` (for avatars), newest first.

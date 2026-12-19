@@ -15,6 +15,7 @@ import 'data/video_info.dart';
 import 'features/account/account.dart';
 import 'innertube/innertube.dart';
 import 'player/video_player_service.dart';
+import 'ui/layout.dart' show DeviceInfo;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Core services (created in main() and injected with overrides)
@@ -28,7 +29,10 @@ final prefsProvider = Provider<SharedPreferences>((ref) => throw UnimplementedEr
 
 final libraryProvider = Provider<LibraryRepository>((ref) => LibraryRepository(ref.watch(databaseProvider)));
 final subscriptionsFeedServiceProvider = Provider<SubscriptionsFeed>(
-  (ref) => SubscriptionsFeed(ref.watch(databaseProvider)),
+  (ref) => SubscriptionsFeed(
+    ref.watch(databaseProvider),
+    channelDurations: ref.watch(innerTubeProvider).channelVideoDurations,
+  ),
 );
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -69,6 +73,8 @@ class AppSettings {
     this.saveSearchHistory = true,
     this.resume = true,
     this.pip = true,
+    this.swipeDownExitsFullscreen = false,
+    this.fullscreenMoreVideos = true,
   });
 
   final ThemeMode themeMode;
@@ -88,6 +94,8 @@ class AppSettings {
 
   /// Picture-in-picture when leaving the app during playback.
   final bool pip;
+  final bool swipeDownExitsFullscreen;
+  final bool fullscreenMoreVideos;
 
   AppSettings copyWith({
     ThemeMode? themeMode,
@@ -100,6 +108,8 @@ class AppSettings {
     bool? saveSearchHistory,
     bool? resume,
     bool? pip,
+    bool? swipeDownExitsFullscreen,
+    bool? fullscreenMoreVideos,
   }) => AppSettings(
     themeMode: themeMode ?? this.themeMode,
     language: language ?? this.language,
@@ -111,6 +121,8 @@ class AppSettings {
     saveSearchHistory: saveSearchHistory ?? this.saveSearchHistory,
     resume: resume ?? this.resume,
     pip: pip ?? this.pip,
+    swipeDownExitsFullscreen: swipeDownExitsFullscreen ?? this.swipeDownExitsFullscreen,
+    fullscreenMoreVideos: fullscreenMoreVideos ?? this.fullscreenMoreVideos,
   );
 }
 
@@ -133,6 +145,8 @@ class SettingsController extends Notifier<AppSettings> {
       saveSearchHistory: p.getBool('saveSearchHistory') ?? true,
       resume: p.getBool('resume') ?? true,
       pip: p.getBool('pip') ?? true,
+      swipeDownExitsFullscreen: p.getBool('swipeDownExitsFullscreen') ?? false,
+      fullscreenMoreVideos: p.getBool('fullscreenMoreVideos') ?? true,
     );
     _apply(s);
     return s;
@@ -178,6 +192,8 @@ class SettingsController extends Notifier<AppSettings> {
     await _prefs.setBool('saveSearchHistory', s.saveSearchHistory);
     await _prefs.setBool('resume', s.resume);
     await _prefs.setBool('pip', s.pip);
+    await _prefs.setBool('swipeDownExitsFullscreen', s.swipeDownExitsFullscreen);
+    await _prefs.setBool('fullscreenMoreVideos', s.fullscreenMoreVideos);
   }
 }
 
@@ -224,19 +240,20 @@ class PlaybackController extends Notifier<NowPlaying?> {
 
   @override
   NowPlaying? build() {
-    _completions = _svc.completed.listen(_onCompleted);
-    _svc
+    final svc = _svc;
+    _completions = svc.completed.listen(_onCompleted);
+    svc
       ..onNext = next
       ..onPrevious = previous
       ..onStop = stop;
     // Remember where each video stopped, so it can resume (and for the red progress bars).
     _saver = Timer.periodic(const Duration(seconds: 5), (_) => _savePosition());
-    _svc.info.addListener(_enrich);
+    svc.info.addListener(_enrich);
     ref.onDispose(() {
       _saver?.cancel();
       _completions?.cancel();
       _upNext?.close();
-      _svc.info.removeListener(_enrich);
+      svc.info.removeListener(_enrich);
     });
     return null;
   }
@@ -305,6 +322,7 @@ class PlaybackController extends Notifier<NowPlaying?> {
   }
 
   Future<void> _start(VideoItem video) async {
+    if (ref.read(fullscreenSuggestionsProvider)) ref.read(fullscreenSuggestionsProvider.notifier).dismiss();
     ref.read(upNextCountdownProvider.notifier).cancel();
     _watchUpNext(video.id);
     final settings = ref.read(settingsProvider);
@@ -327,15 +345,28 @@ class PlaybackController extends Notifier<NowPlaying?> {
   Future<void> next({bool force = true}) async {
     final s = state;
     if (s == null) return;
-    ref.read(upNextCountdownProvider.notifier).cancel();
-    if (s.hasNextInQueue) return _playAt(s.index + 1);
+    final countdown = ref.read(upNextCountdownProvider.notifier);
+    countdown.cancel();
+    if (s.hasNextInQueue) {
+      final index = s.index + 1;
+      if (force || !_watching || !ref.read(fullscreenProvider)) return _playAt(index);
+      final next = s.queue[index];
+      countdown.start(next, () {
+        final current = state;
+        if (current?.video.id == s.video.id && current?.queue.elementAtOrNull(index)?.id == next.id) {
+          unawaited(_playAt(index));
+        }
+      });
+      return;
+    }
     if (!force && !ref.read(settingsProvider).autoplay) return;
     final upNext = await _upNextOf(s.video.id);
-    if (upNext == null || state?.video.id != s.video.id) return;
+    if (!ref.mounted || upNext == null || state?.video.id != s.video.id) return;
+    if (!force && !ref.read(settingsProvider).autoplay) return;
     // On the watch page YouTube counts down first, with Cancel; in the mini player, PiP or the background the next
     // video just starts.
     if (!force && _watching) {
-      ref.read(upNextCountdownProvider.notifier).start(upNext, () => _playUpNext(s, upNext));
+      countdown.start(upNext, () => _playUpNext(s, upNext));
       return;
     }
     await _playUpNext(s, upNext);
@@ -367,6 +398,17 @@ class PlaybackController extends Notifier<NowPlaying?> {
     await _playAt(s.index - 1);
   }
 
+  /// Jumps to a chapter and starts playback if the video was paused.
+  Future<void> playChapter(Chapter chapter, VideoPlayerController controller) async {
+    if (!identical(ref.read(playerControllerProvider), controller)) return;
+    ref.read(upNextCountdownProvider.notifier).cancel();
+    final resume = !controller.value.isPlaying;
+    await controller.seekTo(chapter.start);
+    if (resume && ref.mounted && identical(ref.read(playerControllerProvider), controller)) {
+      await controller.play();
+    }
+  }
+
   void playNext(VideoItem video) {
     final s = state;
     if (s == null) {
@@ -395,26 +437,38 @@ class PlaybackController extends Notifier<NowPlaying?> {
 
   Future<void> _onCompleted(String videoId) async {
     // The "end of video" sleep timer stops here, before the queue or Autoplay go on.
-    final sleep = _svc.stopAtEnd;
-    _svc.stopAtEnd = false;
+    final svc = _svc;
+    final sleep = svc.stopAtEnd;
+    svc.stopAtEnd = false;
     try {
       final s = state;
       if (s == null || s.video.id != videoId) return;
-      final c = _svc.controller.value;
+      final c = svc.controller.value;
+      final settings = ref.read(settingsProvider);
+      final showSuggestions =
+          !settings.autoplay &&
+          !s.hasNextInQueue &&
+          settings.fullscreenMoreVideos &&
+          _watching &&
+          !DeviceInfo.current.tv &&
+          ref.read(fullscreenProvider) &&
+          !ref.read(screenLockProvider);
+      if (showSuggestions) ref.read(fullscreenSuggestionsProvider.notifier).show();
       if (c != null && ref.read(settingsProvider).saveHistory) {
         await _library.savePosition(videoId, c.value.duration, c.value.duration);
       }
-      if (sleep) return;
+      if (!ref.mounted || sleep || state?.video.id != videoId || c != svc.controller.value) return;
       await next(force: false);
     } finally {
       // The media session stayed "playing" across the end of the video, so a next video started in the background
       // keeps the foreground service. Nothing followed: let it go (an Up next countdown keeps it until it runs out).
-      if (ref.read(upNextCountdownProvider) == null) _svc.releaseEndHold();
+      if (!ref.mounted || ref.read(upNextCountdownProvider) == null) svc.releaseEndHold();
     }
   }
 
   Future<void> stop() async {
     await _savePosition();
+    if (ref.read(fullscreenSuggestionsProvider)) ref.read(fullscreenSuggestionsProvider.notifier).dismiss();
     ref.read(upNextCountdownProvider.notifier).cancel();
     _upNext?.close();
     _upNext = null;
@@ -427,10 +481,13 @@ class PlaybackController extends Notifier<NowPlaying?> {
 /// YouTube's end-of-video "Up next" countdown on the watch page: the video, and when it starts.
 @immutable
 class UpNextCountdown {
-  const UpNextCountdown(this.video, this.startsAt);
+  const UpNextCountdown(this.video, this.startsAt, {this.pausedRemaining});
 
   final VideoItem video;
   final DateTime startsAt;
+  final Duration? pausedRemaining;
+
+  Duration get remaining => pausedRemaining ?? startsAt.difference(DateTime.now());
 }
 
 final upNextCountdownProvider = NotifierProvider<UpNextCountdownController, UpNextCountdown?>(
@@ -446,14 +503,37 @@ class UpNextCountdownController extends Notifier<UpNextCountdown?> {
   @override
   UpNextCountdown? build() {
     ref.onDispose(() => _timer?.cancel());
+    ref.listen(fullscreenSuggestionsProvider, (_, showing) {
+      final current = state;
+      if (current == null) return;
+      if (showing) {
+        _timer?.cancel();
+        final remaining = current.remaining;
+        state = UpNextCountdown(
+          current.video,
+          current.startsAt,
+          pausedRemaining: remaining.isNegative ? Duration.zero : remaining,
+        );
+      } else if (current.pausedRemaining case final remaining?) {
+        _schedule(current.video, remaining);
+      }
+    });
     return null;
   }
 
   void start(VideoItem video, VoidCallback onDone) {
     _timer?.cancel();
     _onDone = onDone;
-    state = UpNextCountdown(video, DateTime.now().add(length));
-    _timer = Timer(length, playNow);
+    if (ref.read(fullscreenSuggestionsProvider)) {
+      state = UpNextCountdown(video, DateTime.now().add(length), pausedRemaining: length);
+    } else {
+      _schedule(video, length);
+    }
+  }
+
+  void _schedule(VideoItem video, Duration remaining) {
+    state = UpNextCountdown(video, DateTime.now().add(remaining));
+    _timer = Timer(remaining, playNow);
   }
 
   /// Skips the rest of the countdown.
@@ -574,6 +654,41 @@ class ScreenLockController extends Notifier<bool> {
   void poke() => hint.value++;
 }
 
+final fullscreenChaptersProvider = NotifierProvider<FullscreenChaptersController, bool>(
+  FullscreenChaptersController.new,
+);
+
+class FullscreenChaptersController extends Notifier<bool> {
+  @override
+  bool build() {
+    ref.watch(fullscreenProvider);
+    ref.watch(screenLockProvider);
+    ref.watch(fullscreenSuggestionsProvider);
+    ref.watch(playbackProvider.select((playing) => playing?.video.id));
+    return false;
+  }
+
+  void set(bool open) => state = open;
+}
+
+/// The suggestions over the fullscreen video. Changing videos, leaving fullscreen or locking resets them.
+final fullscreenSuggestionsProvider = NotifierProvider<FullscreenSuggestionsController, bool>(
+  FullscreenSuggestionsController.new,
+);
+
+class FullscreenSuggestionsController extends Notifier<bool> {
+  @override
+  bool build() {
+    ref.watch(fullscreenProvider);
+    ref.watch(screenLockProvider);
+    return false;
+  }
+
+  void show() => state = true;
+
+  void dismiss() => state = false;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Paged lists
 // ---------------------------------------------------------------------------------------------------------------
@@ -596,11 +711,14 @@ mixin _Paging<T> on AsyncNotifier<PagedList<T>> {
   Future<void> loadMore() async {
     final current = state.value;
     if (current == null || !current.hasMore || current.loadingMore) return;
-    state = AsyncData(PagedList(current.items, continuation: current.continuation, loadingMore: true));
+    final loading = PagedList(current.items, continuation: current.continuation, loadingMore: true);
+    state = AsyncData(loading);
     try {
       final (items, next) = await fetchMore(current.continuation!);
+      if (!ref.mounted || state.isLoading || !identical(state.value, loading)) return;
       state = AsyncData(PagedList([...current.items, ...items], continuation: items.isEmpty ? null : next));
     } catch (e) {
+      if (!ref.mounted || state.isLoading || !identical(state.value, loading)) return;
       debugPrint('YouPipe: load more failed: $e');
       state = AsyncData(PagedList(current.items, continuation: current.continuation));
     }
@@ -730,6 +848,20 @@ final searchHistoryProvider = StreamProvider<List<String>>((ref) => ref.watch(li
 
 // Watch page -----------------------------------------------------------------------------------------------------
 
+final watchPageProvider = FutureProvider.autoDispose.family<({Paged<YtItem> related, List<Chapter> chapters}), String>(
+  (ref, videoId) => ref.read(innerTubeProvider).watchPage(videoId),
+);
+
+final currentChaptersProvider = Provider.autoDispose<List<Chapter>>((ref) {
+  final info = ref.watch(currentInfoProvider);
+  if (info == null || info.isLive || info.videoId != ref.watch(playbackProvider.select((now) => now?.video.id))) {
+    return const [];
+  }
+  if (info.chapters.isNotEmpty) return info.chapters;
+  final markers = ref.watch(watchPageProvider(info.videoId)).value?.chapters;
+  return markers == null ? const [] : normalizeChapters(markers, duration: info.duration);
+});
+
 final relatedProvider = AsyncNotifierProvider.autoDispose.family<RelatedController, PagedList<YtItem>, String>(
   RelatedController.new,
 );
@@ -741,7 +873,7 @@ class RelatedController extends AsyncNotifier<PagedList<YtItem>> with _Paging<Yt
 
   @override
   Future<PagedList<YtItem>> build() async {
-    final page = await ref.read(innerTubeProvider).related(videoId);
+    final page = (await ref.watch(watchPageProvider(videoId).future)).related;
     return PagedList(page.items, continuation: page.continuation);
   }
 
@@ -762,13 +894,17 @@ class CommentsController extends AsyncNotifier<PagedList<CommentData>> with _Pag
 
   final CommentsKey key;
   String? count;
+  String? createParams;
   List<SortChip> sorts = const [];
 
   @override
   Future<PagedList<CommentData>> build() async {
+    await ref.watch(authProvider.future);
+    if (!ref.mounted) return const PagedList([]);
     final yt = ref.read(innerTubeProvider);
     final page = key.sortToken == null ? await yt.comments(key.videoId) : await yt.commentsContinuation(key.sortToken!);
     count = page.count;
+    createParams = page.createParams;
     if (page.sorts.isNotEmpty) sorts = page.sorts;
     return PagedList(page.comments, continuation: page.continuation);
   }
@@ -807,9 +943,10 @@ class RepliesController extends AsyncNotifier<PagedList<CommentData>> with _Pagi
 
 typedef ChannelTabKey = ({String channelId, String? params});
 
-final channelProvider = FutureProvider.autoDispose.family<ChannelPage, ChannelTabKey>(
-  (ref, key) => ref.read(innerTubeProvider).channel(key.channelId, params: key.params),
-);
+final channelProvider = FutureProvider.autoDispose.family<ChannelPage, ChannelTabKey>((ref, key) async {
+  await ref.watch(authProvider.future);
+  return ref.read(innerTubeProvider).channel(key.channelId, params: key.params);
+});
 
 /// A channel tab's list: the tab's first page (or a re-sorted one, by sort chip token) plus continuations.
 typedef ChannelListKey = ({String channelId, String? params, String? sortToken});
@@ -948,22 +1085,44 @@ final accountSubscribedChannelsProvider = FutureProvider.autoDispose<List<Channe
   return const [];
 });
 
-final accountSubscriptionUploadsProvider = FutureProvider.autoDispose<List<FeedVideo>>((ref) async {
-  final page = await ref.watch(accountSubscriptionFeedProvider.future);
-  if (!ref.mounted || page == null || page.entries.allItems.whereType<VideoItem>().isNotEmpty) return const [];
-  final channels = await ref.watch(accountSubscribedChannelsProvider.future);
-  if (!ref.mounted || channels.isEmpty) return const [];
+final accountSubscriptionUploadsProvider = StreamProvider.autoDispose<List<FeedVideo>>((ref) {
+  final page = ref.watch(accountSubscriptionFeedProvider.future);
+  final channels = ref.watch(accountSubscribedChannelsProvider.future)..ignore();
+  final service = ref.read(subscriptionsFeedServiceProvider);
   final yt = ref.read(innerTubeProvider);
-  final session = yt.channelSession;
-  final cookie = yt.cookie;
-  return ref
-      .read(subscriptionsFeedServiceProvider)
-      .accountUploads(channels, isCurrent: () => ref.mounted && yt.channelSession == session && yt.cookie == cookie);
+  final updates = StreamController<List<FeedVideo>>();
+
+  Future<void> load() async {
+    try {
+      final feed = await page;
+      if (!ref.mounted) return;
+      if (feed == null || feed.entries.allItems.whereType<VideoItem>().isNotEmpty) {
+        updates.add(const []);
+        return;
+      }
+      final session = yt.channelSession;
+      final cookie = yt.cookie;
+      bool current() => ref.mounted && !updates.isClosed && yt.channelSession == session && yt.cookie == cookie;
+      final subscribed = await channels;
+      if (!current()) return;
+      final items = await service.accountUploads(subscribed, isCurrent: current, onProgress: updates.add);
+      if (current()) updates.add(items);
+    } catch (error, stack) {
+      if (!updates.isClosed) updates.addError(error, stack);
+    } finally {
+      await updates.close();
+    }
+  }
+
+  ref.onDispose(() => unawaited(updates.close()));
+  unawaited(load());
+  return updates.stream;
 });
 
-final subscriptionFeedProvider = StreamProvider<List<FeedVideo>>(
-  (ref) => ref.watch(subscriptionsFeedServiceProvider).watch(),
-);
+final subscriptionFeedProvider = StreamProvider<List<FeedVideo>>((ref) {
+  final feed = ref.watch(subscriptionsFeedServiceProvider);
+  return feed.watch().asyncMap(feed.prepareFirstRows);
+});
 
 final localPlaylistsProvider = StreamProvider<List<LocalPlaylistSummary>>(
   (ref) => ref.watch(libraryProvider).localPlaylists(),

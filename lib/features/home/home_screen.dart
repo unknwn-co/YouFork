@@ -22,7 +22,6 @@ class HomeScreen extends ConsumerWidget {
     final chip = ref.watch(homeChipProvider);
     final shortsState = ref.watch(homeShortsProvider);
     final shorts = shortsState.isReloading ? const <VideoItem>[] : shortsState.value ?? const <VideoItem>[];
-    final hasHistory = (ref.watch(historyProvider).value ?? const []).isNotEmpty;
     final hasSubs = (ref.watch(subscriptionsProvider).value ?? const []).isNotEmpty;
     final chips = [
       for (final c in HomeChip.defaults)
@@ -31,6 +30,10 @@ class HomeScreen extends ConsumerWidget {
     final items = home.isReloading ? const <VideoItem>[] : home.value?.items ?? const <VideoItem>[];
     // YouTube puts a Shorts shelf after the first couple of videos.
     const shelfAt = 2;
+    final safeInsets = MediaQuery.viewPaddingOf(context);
+    final feedInsets = MediaQuery.orientationOf(context) == Orientation.landscape
+        ? EdgeInsets.only(left: safeInsets.left, right: safeInsets.right)
+        : EdgeInsets.zero;
 
     return Scaffold(
       body: StatusBarScrim(
@@ -60,8 +63,6 @@ class HomeScreen extends ConsumerWidget {
                     ),
                   ),
                 ),
-                if (chip == HomeChip.all && !hasHistory && !hasSubs && home.hasValue)
-                  const SliverToBoxAdapter(child: _StartCard()),
                 if (home.isLoading && items.isEmpty)
                   const SliverToBoxAdapter(child: FeedSkeleton())
                 else if (home.hasError && items.isEmpty)
@@ -85,7 +86,12 @@ class HomeScreen extends ConsumerWidget {
                 else
                   SliverMainAxisGroup(
                     slivers: [
-                      VideosWithShortsSliver(videos: items, shorts: shorts, phoneShelfAt: shelfAt),
+                      VideosWithShortsSliver(
+                        videos: items,
+                        shorts: shorts,
+                        phoneShelfAt: shelfAt,
+                        horizontalInsets: feedInsets,
+                      ),
                       SliverToBoxAdapter(
                         child: home.value?.loadingMore ?? false
                             ? const Padding(padding: EdgeInsets.all(24), child: LoadingView())
@@ -101,31 +107,4 @@ class HomeScreen extends ConsumerWidget {
       ),
     );
   }
-}
-
-/// Shown on a fresh install: Home is built on this device from what you watch and subscribe to.
-class _StartCard extends ConsumerWidget {
-  const _StartCard();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) => Container(
-    margin: const EdgeInsets.fromLTRB(12, 4, 12, 16),
-    padding: const EdgeInsets.all(16),
-    decoration: BoxDecoration(
-      border: Border.all(color: context.yt.divider),
-      borderRadius: BorderRadius.circular(12),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(context.vv('Your feed, on this device'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500)),
-        const SizedBox(height: 6),
-        Text(
-          'YouFork builds Home from what you watch and the channels you subscribe to, all stored on this device. '
-          'Until then, here are popular videos.',
-          style: TextStyle(color: context.yt.textSecondary, fontSize: 13),
-        ),
-      ],
-    ),
-  );
 }

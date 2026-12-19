@@ -9,6 +9,8 @@ import '../navigation.dart';
 import '../theme/yt_theme.dart';
 import 'common.dart';
 
+final topBarExtraActions = <Widget Function()>[];
+
 /// Keeps the status bar strip filled with the page background once [YtTopBar] has floated away, like YouTube
 /// (otherwise the feed scrolls visibly under the clock and icons).
 class StatusBarScrim extends StatelessWidget {
@@ -54,6 +56,7 @@ class YtTopBar extends ConsumerWidget {
       actions: tv
           ? [title ?? const Wordmark(), const SizedBox(width: 24)]
           : [
+              for (final buildAction in topBarExtraActions) buildAction(),
               IconButton(
                 onPressed: () => openSearch(context, ref),
                 icon: const Icon(Symbols.search, size: 26, weight: 300),

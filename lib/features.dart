@@ -8,6 +8,9 @@ import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import 'features/account/account.dart';
+import 'features/account/channel_subscription.dart';
+import 'features/account/notifications.dart';
+import 'features/channel/channel_screen.dart';
 import 'features/downloads/downloads.dart';
 import 'features/remote_config.dart';
 import 'features/settings/settings_screen.dart';
@@ -17,6 +20,7 @@ import 'features/subscriptions/subscriptions_screen.dart';
 import 'features/watch/seek_bar.dart';
 import 'features/you/you_screen.dart';
 import 'ui/router.dart';
+import 'ui/widgets/top_bar.dart';
 import 'ui/widgets/video_menu.dart';
 
 /// Providers watched from the app root so they're created (and hook themselves in) at startup.
@@ -40,6 +44,9 @@ void registerFeatures() {
 
   // Optional Google sign-in: the You header, the sign-in sheet, account lists, and syncing likes/subscriptions.
   rootProviders.add(authProvider);
+  topBarExtraActions.add(NotificationsButton.new);
+  settingsExtraSections.add(subscriptionAlertsSettings);
+  channelSubscriptionControls = (page, channelId) => AccountChannelSubscription(page: page, channelId: channelId);
   youHeaderBuilder = accountHeader;
   extraDetailRoutes.add(
     () => GoRoute(

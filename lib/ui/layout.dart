@@ -82,3 +82,11 @@ Future<void> sensorLandscape() async {
     await SystemChrome.setPreferredOrientations([DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
   }
 }
+
+Future<void> stopSensorLandscape() async {
+  try {
+    await const MethodChannel('youpipe/system').invokeMethod<void>('stopLandscape');
+  } on MissingPluginException {
+    // Other platforms restore their orientation through SystemChrome.
+  }
+}

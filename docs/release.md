@@ -25,13 +25,20 @@
 
 ## In-app updates (`lib/features/update/`)
 
-The local AudioVerse Native fork does not register the upstream updater or request permission to install packages. The following describes upstream YouPipe.
+Android identifies this release as `com.unknwnco.youfork`. The old package `com.unknwnco.audioverse.mobile.nativefork` remains a separate installation.
 
-- **On launch** (3 s after the shell appears, release builds only, unless turned off):
-  - checks `api.github.com/repos/SanuSanal/YouPipe/releases/latest`;
-  - compares versions, picks the APK for the phone's ABI, and offers the update sheet.
-- **Installing:** the APK is downloaded, checked against GitHub's SHA-256 digest, and installed with `PackageInstaller` (`UpdateChannel.kt`). The user confirms in Android's dialog.
-- **Settings → Updates:** an auto-check switch and "Check for updates" (with the version).
+YouFork shows “Checking version…” during the first remote check of a cold launch, using the
+same updater layout as YouFork Music. Routine checks on resume run in the background without
+hiding Home. The release workflow sets `YOUFORK_REPO` to the repository running the build
+and sets the build number to `100 + GITHUB_RUN_NUMBER`.
+
+A newer release with a compatible APK and GitHub SHA-256 digest is mandatory. The requirement
+survives offline restarts after it has been confirmed. The app downloads and verifies the APK,
+then Android confirms the installation and enforces the signing key and package identity.
+
+To validate end to end, publish two increasing stable tags with the same signing key as the
+initial installation. Reopen the older build and confirm that the new version installs over it.
+Builds that shipped without the updater are outside this version check.
 
 ## Website
 

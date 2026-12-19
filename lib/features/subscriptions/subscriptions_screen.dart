@@ -64,6 +64,7 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
     final remote = signedIn ? ref.watch(accountSubscriptionFeedProvider) : null;
     final uploads = signedIn ? ref.watch(accountSubscriptionUploadsProvider) : null;
     final local = signedIn || auth.isLoading ? null : ref.watch(subscriptionFeedProvider);
+    final liveChannelIds = _liveChannelIds(remote?.isReloading == false ? remote?.value : null);
     final progress = ref.watch(watchProgressProvider).value ?? const <String, double>{};
     final all = <String, ({VideoItem video, bool today})>{};
     if (remote != null && !remote.isReloading) {
@@ -104,12 +105,12 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
                 const YtTopBar(),
                 if (auth.isLoading || ((remote?.isLoading == true || uploads?.isLoading == true) && all.isEmpty))
                   const SliverToBoxAdapter(child: FeedSkeleton())
-                else if (remote?.hasError == true)
+                else if (all.isEmpty && (remote?.hasError == true || uploads?.hasError == true))
                   SliverFillRemaining(
                     hasScrollBody: false,
                     child: ErrorView(
-                      error: remote!.error!,
-                      onRetry: () => ref.invalidate(accountSubscriptionFeedProvider),
+                      error: (remote?.error ?? uploads?.error)!,
+                      onRetry: () => _refresh(signedIn: signedIn),
                     ),
                   )
                 else if (subs.isEmpty && all.isEmpty && (!signedIn || remote?.hasValue == true))
@@ -126,7 +127,10 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
                     ),
                   )
                 else ...[
-                  if (subs.isNotEmpty) SliverToBoxAdapter(child: _ChannelStrip(channels: subs)),
+                  if (subs.isNotEmpty)
+                    SliverToBoxAdapter(
+                      child: _ChannelStrip(channels: subs, liveChannelIds: liveChannelIds),
+                    ),
                   SliverToBoxAdapter(
                     child: ChipBar(
                       children: [
@@ -162,12 +166,13 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
                           crossAxisSpacing: 8,
                         ),
                         itemCount: videos.length,
-                        itemBuilder: (_, i) =>
-                            LayoutBuilder(builder: (_, box) => ShortCard(videos[i], width: box.maxWidth)),
+                        itemBuilder: (_, i) => LayoutBuilder(
+                          builder: (_, box) => ShortCard(videos[i], width: box.maxWidth, compactViews: true),
+                        ),
                       ),
                     )
                   else
-                    VideosWithShortsSliver(videos: videos, shorts: shorts, phoneShelfAt: 1),
+                    VideosWithShortsSliver(videos: videos, shorts: shorts, phoneShelfAt: 1, loadDuration: true),
                 ],
                 const SliverBottomInset(),
               ],
@@ -184,10 +189,16 @@ final _recentUpload = RegExp(r'\b(?:seconds?|minutes?|hours?|segundos?|minutos?|
 bool _isRecentUpload(String? label) => label != null && _recentUpload.hasMatch(label);
 
 /// The row of channel avatars with "All" at the end.
+Set<String> _liveChannelIds(FeedPage? feed) => {
+  for (final video in feed?.entries.allItems.whereType<VideoItem>() ?? const <VideoItem>[])
+    if (video.isLive) ?video.channelId,
+};
+
 class _ChannelStrip extends ConsumerWidget {
-  const _ChannelStrip({required this.channels});
+  const _ChannelStrip({required this.channels, required this.liveChannelIds});
 
   final List<ChannelItem> channels;
+  final Set<String> liveChannelIds;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) => SizedBox(
@@ -207,7 +218,12 @@ class _ChannelStrip extends ConsumerWidget {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Avatar(channels[i].avatar, size: 56, name: channels[i].name),
+                    Avatar(
+                      channels[i].avatar,
+                      size: 56,
+                      name: channels[i].name,
+                      isLive: channels[i].isLive || liveChannelIds.contains(channels[i].id),
+                    ),
                     const SizedBox(height: 6),
                     Text(
                       channels[i].name,
@@ -243,6 +259,8 @@ class ChannelsScreen extends ConsumerWidget {
     final signedIn = auth.value?.signedIn ?? false;
     final channels = signedIn ? ref.watch(accountSubscribedChannelsProvider) : ref.watch(subscriptionsProvider);
     final subs = channels.isReloading ? const <ChannelItem>[] : channels.value ?? const <ChannelItem>[];
+    final live = signedIn ? ref.watch(accountSubscriptionFeedProvider) : null;
+    final liveChannelIds = _liveChannelIds(live?.isReloading == false ? live?.value : null);
     return Scaffold(
       appBar: AppBar(
         title: Text(context.vv('All subscriptions')),
@@ -259,7 +277,12 @@ class ChannelsScreen extends ConsumerWidget {
             : ListView.builder(
                 itemCount: subs.length,
                 itemBuilder: (_, i) => ListTile(
-                  leading: Avatar(subs[i].avatar, size: 40, name: subs[i].name),
+                  leading: Avatar(
+                    subs[i].avatar,
+                    size: 40,
+                    name: subs[i].name,
+                    isLive: subs[i].isLive || liveChannelIds.contains(subs[i].id),
+                  ),
                   title: Text(subs[i].name),
                   onTap: () => openChannel(context, ref, subs[i].id),
                   trailing: signedIn ? null : SubscribeButton(subs[i], compact: true),

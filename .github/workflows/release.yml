@@ -73,10 +73,11 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           flutter build apk --release --split-per-abi \
-            --build-name="$VERSION" --build-number="${{ github.run_number }}"
+            --build-name="$VERSION" --build-number="$((100 + GITHUB_RUN_NUMBER))" \
+            --dart-define="YOUFORK_REPO=$GITHUB_REPOSITORY"
           mkdir dist
           for abi in arm64-v8a armeabi-v7a x86_64; do
-            cp "build/app/outputs/flutter-apk/app-$abi-release.apk" "dist/YouPipe-v$VERSION-$abi.apk"
+            cp "build/app/outputs/flutter-apk/app-$abi-release.apk" "dist/YouFork-v$VERSION-$abi.apk"
           done
 
       - name: Write the release notes
@@ -107,7 +108,7 @@ jobs:
           # reports for it, so no checksum file is needed.
           gh release create "$GITHUB_REF_NAME" dist/*.apk \
             --verify-tag \
-            --title "YouPipe $VERSION" \
+            --title "YouFork $VERSION" \
             --notes-file "$RUNNER_TEMP/notes.md"
 
       - name: Remove the keystore

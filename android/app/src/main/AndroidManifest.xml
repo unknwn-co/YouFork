@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <!-- A Wi-Fi lock while a video plays, so screen-off playback keeps fetching (SystemChannel.kt). -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>

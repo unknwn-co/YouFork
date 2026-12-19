@@ -114,6 +114,17 @@ class SettingsScreen extends ConsumerWidget {
             // Autoplay is switched in the player, like YouTube (docs/playback.md).
             header(context.vv('Playback')),
             SwitchListTile(
+              title: Text(context.vv('Swipe down to exit fullscreen')),
+              value: s.swipeDownExitsFullscreen,
+              onChanged: (v) => ctl.update(s.copyWith(swipeDownExitsFullscreen: v)),
+            ),
+            SwitchListTile(
+              title: Text(context.vv('More videos')),
+              subtitle: Text(context.vv('Show suggestions in fullscreen when swiping up or when a video ends')),
+              value: s.fullscreenMoreVideos,
+              onChanged: (v) => ctl.update(s.copyWith(fullscreenMoreVideos: v)),
+            ),
+            SwitchListTile(
               title: Text(context.vv('Resume where you left off')),
               value: s.resume,
               onChanged: (v) => ctl.update(s.copyWith(resume: v)),

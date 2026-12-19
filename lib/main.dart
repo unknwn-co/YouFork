@@ -17,6 +17,11 @@ import 'data/library_repository.dart';
 import 'data/video_info.dart';
 import 'features.dart';
 import 'features/watch/player_view.dart';
+import 'features/account/account.dart';
+import 'features/account/notifications.dart';
+import 'features/account/subscription_alert_sync.dart';
+import 'features/update/update.dart';
+import 'features/update/update_sheet.dart';
 import 'innertube/innertube.dart';
 import 'player/video_player_service.dart';
 import 'providers.dart';
@@ -24,6 +29,57 @@ import 'ui/messenger.dart';
 import 'ui/layout.dart';
 import 'ui/router.dart';
 import 'ui/theme/yt_theme.dart';
+
+@pragma('vm:entry-point')
+Future<void> subscriptionAlertsBackground() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  const worker = MethodChannel('youpipe/subscription-worker');
+  var success = false;
+  var checked = false;
+  try {
+    final config = await worker.invokeMapMethod<String, String>('config');
+    final prefs = await SharedPreferences.getInstance();
+    if (config == null || prefs.getBool('subscriptionAlertsEnabled') != true) {
+      success = true;
+      return;
+    }
+    final yt = InnerTube(hl: config['language'] ?? 'en', gl: config['region'] ?? 'US');
+    final version = config['clientVersion'];
+    if (version != null && version.isNotEmpty) yt.clientVersion = version;
+    await restoreYouTubeSession(yt);
+    if (!yt.signedIn ||
+        yt.channelSession.$1.toString() != config['sessionIndex'] ||
+        (yt.channelSession.$2 ?? '') != config['pageId']) {
+      success = true;
+      return;
+    }
+    final inbox = await yt.notifications();
+    checked = true;
+    await syncSubscriptionAlerts(
+      prefs: prefs,
+      scope: config['scope']!,
+      notices: inbox.items,
+      yt: yt,
+      language: yt.hl,
+      isCurrent: () => true,
+      subscriptionVideos: () async {
+        try {
+          final feed = await yt.accountFeed('FEsubscriptions');
+          return {for (final video in feed.entries.allItems.whereType<VideoItem>()) video.id: video};
+        } catch (_) {
+          return {};
+        }
+      },
+      subscriptions: () => subscribedChannelIds(yt, () => true),
+      post: (payload) => worker.invokeMethod<bool>('post', payload),
+    );
+    success = true;
+  } catch (error) {
+    debugPrint('YouFork background subscription sync failed: ${error.runtimeType}');
+  } finally {
+    await worker.invokeMethod<void>('done', {'success': success, 'checked': checked});
+  }
+}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -75,6 +131,7 @@ Future<void> main() async {
         androidNotificationIcon: 'drawable/youfork_mark',
         androidNotificationOngoing: true,
         androidStopForegroundOnPause: true,
+        androidResumeOnClick: false,
       ),
     );
     final session = await AudioSession.instance;
@@ -113,6 +170,7 @@ class _YouPipeAppState extends ConsumerState<YouPipeApp> with WidgetsBindingObse
 
   late final AppLifecycleListener _lifecycle;
   bool _hostDetached = false;
+  DateTime? _lastVersionCheck;
 
   @override
   void initState() {
@@ -121,6 +179,7 @@ class _YouPipeAppState extends ConsumerState<YouPipeApp> with WidgetsBindingObse
     _lifecycle = AppLifecycleListener(
       onDetach: () => _hostDetached = true,
       onResume: () {
+        if (ref.read(updateProvider) is UpdateIdle) _checkVersion();
         if (!_hostDetached) return;
         _hostDetached = false;
         // The background audio engine can outlive the Android activity.
@@ -128,6 +187,16 @@ class _YouPipeAppState extends ConsumerState<YouPipeApp> with WidgetsBindingObse
         ref.invalidate(homeShortsProvider, asReload: true);
       },
     );
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkVersion());
+  }
+
+  void _checkVersion() {
+    if (!mounted) return;
+    final now = DateTime.now();
+    final last = _lastVersionCheck;
+    if (last != null && now.difference(last) < const Duration(minutes: 15)) return;
+    _lastVersionCheck = now;
+    unawaited(ref.read(updateProvider.notifier).checkRequired());
   }
 
   @override
@@ -145,6 +214,18 @@ class _YouPipeAppState extends ConsumerState<YouPipeApp> with WidgetsBindingObse
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
+    final updatePending = ref.watch(updateProvider.select((state) => state is! UpdateIdle));
+    final signedOut = ref.watch(authProvider.select((auth) => auth.value?.signedIn == false));
+    if (signedOut) {
+      ref.watch(subscriptionFeedProvider.select((_) => null));
+    } else {
+      ref.watch(accountSubscriptionUploadsProvider.select((_) => null));
+    }
+    ref.listen(updateProvider, (previous, current) {
+      if (current is UpdateAvailable && previous is! UpdateDownloading && previous is! UpdateInstalling) {
+        unawaited(ref.read(playbackProvider.notifier).stop());
+      }
+    });
     // Creating the playback controller wires autoplay and notification next/previous at startup.
     ref.watch(playbackProvider.select((_) => null));
     for (final p in rootProviders) {
@@ -168,8 +249,14 @@ class _YouPipeAppState extends ConsumerState<YouPipeApp> with WidgetsBindingObse
         builder: (context, pip, _) => Stack(
           fit: StackFit.expand,
           children: [
-            Offstage(offstage: pip, child: child),
-            if (pip) const ColoredBox(color: Colors.black, child: VideoSurface()),
+            SubscriptionAlertHost(
+              child: Offstage(
+                offstage: pip || updatePending,
+                child: ExcludeFocus(excluding: pip || updatePending, child: child!),
+              ),
+            ),
+            if (updatePending) const RequiredUpdateScreen(),
+            if (pip && !updatePending) const ColoredBox(color: Colors.black, child: VideoSurface()),
           ],
         ),
       ),

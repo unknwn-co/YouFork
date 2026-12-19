@@ -10,28 +10,60 @@ import 'package:material_symbols_icons/symbols.dart';
 
 import '../../innertube/models.dart';
 import '../../providers.dart';
+import '../../util/format.dart';
 import '../navigation.dart';
 import '../theme/yt_theme.dart';
 import 'common.dart';
 import 'video_menu.dart';
 import '../layout.dart';
 
-String videoMeta(VideoItem v, {bool withChannel = true}) =>
-    [if (withChannel) ?v.channelName, ?v.viewsText, ?v.publishedText].where((s) => s.isNotEmpty).join(' · ');
+final _viewCountSuffix = RegExp(
+  r'\s+(?:views?|visualizaci(?:ón|ones)|vistas?|reproducci(?:ón|ones))$',
+  caseSensitive: false,
+);
+final _zeroViews = RegExp(r'^(?:no views?|sin (?:visualizaciones|vistas|reproducciones))$', caseSensitive: false);
+
+String? _compactViewCount(String? label) {
+  final value = label?.trim();
+  if (value == null) return null;
+  if (_zeroViews.hasMatch(value)) return '0';
+  return value.replaceFirst(_viewCountSuffix, '');
+}
+
+String videoMeta(VideoItem v, {bool withChannel = true, bool compactViews = false}) => [
+  if (withChannel) ?v.channelName,
+  ?(compactViews ? _compactViewCount(v.viewsText) : v.viewsText),
+  ?v.publishedText,
+].where((s) => s.isNotEmpty).join(' · ');
+
+final _thumbnailDurationProvider = FutureProvider.autoDispose.family<String?, String>((ref, id) async {
+  final service = ref.read(videoInfoServiceProvider);
+  // Cards passed during a quick scroll can disappear before starting an extraction.
+  await Future<void>.delayed(const Duration(milliseconds: 150));
+  if (!ref.mounted) return null;
+  final duration = await service.durationFor(id);
+  return duration == null ? null : formatDuration(duration);
+});
 
 /// The duration / LIVE badge in a thumbnail's corner, and the red watched bar along its bottom.
 class ThumbnailOverlay extends ConsumerWidget {
-  const ThumbnailOverlay({super.key, required this.video, this.badgeInset = 8});
+  const ThumbnailOverlay({super.key, required this.video, this.badgeInset = 8, this.loadDuration = false});
 
   final VideoItem video;
   final double badgeInset;
+  final bool loadDuration;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final progress = ref.watch(watchProgressProvider.select((m) => m.value?[video.id] ?? 0));
+    final duration =
+        video.durationText ??
+        (loadDuration && !video.isLive && !video.isShort
+            ? ref.watch(_thumbnailDurationProvider(video.id)).value
+            : null);
     return Stack(
       children: [
-        if (video.isLive || video.durationText != null)
+        if (video.isLive || duration != null)
           Positioned(
             right: badgeInset,
             bottom: badgeInset + (progress > 0 ? 4 : 0),
@@ -42,15 +74,15 @@ class ThumbnailOverlay extends ConsumerWidget {
                 borderRadius: BorderRadius.circular(4),
               ),
               child: video.isLive
-                  ? const Row(
+                  ? Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Symbols.sensors, size: 14, color: Colors.white),
-                        SizedBox(width: 2),
-                        Text('LIVE', style: YtText.badge),
+                        const Icon(Symbols.sensors, size: 14, color: Colors.white),
+                        const SizedBox(width: 2),
+                        Text(context.vv('Live').toUpperCase(), style: YtText.badge),
                       ],
                     )
-                  : Text(video.durationText!, style: YtText.badge),
+                  : Text(duration!, style: YtText.badge),
             ),
           ),
         if (progress > 0)
@@ -72,7 +104,15 @@ class ThumbnailOverlay extends ConsumerWidget {
 
 /// The Home/search/related card: full-width 16:9 thumbnail, then avatar, title, meta and ⋮.
 class VideoCard extends ConsumerWidget {
-  const VideoCard(this.video, {super.key, this.onTap, this.inset = false, this.grid = false});
+  const VideoCard(
+    this.video, {
+    super.key,
+    this.onTap,
+    this.inset = false,
+    this.grid = false,
+    this.loadDuration = false,
+    this.compactViews = false,
+  });
 
   final VideoItem video;
   final VoidCallback? onTap;
@@ -82,6 +122,8 @@ class VideoCard extends ConsumerWidget {
 
   /// A cell of [VideoGridSliver] (tablets, TVs): rounded thumbnail, no outer margins (the grid spaces cells).
   final bool grid;
+  final bool loadDuration;
+  final bool compactViews;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -93,7 +135,7 @@ class VideoCard extends ConsumerWidget {
         children: [
           // Decoded at the size it's shown (a grid cell on tablets, the screen width on phones).
           LayoutBuilder(builder: (context, box) => YtImage(video.thumbnailOrDefault, width: box.maxWidth)),
-          ThumbnailOverlay(video: video),
+          ThumbnailOverlay(video: video, loadDuration: loadDuration),
         ],
       ),
     );
@@ -119,7 +161,7 @@ class VideoCard extends ConsumerWidget {
                     if (video.channelAvatar != null || video.channelName != null) ...[
                       GestureDetector(
                         onTap: video.channelId == null ? null : () => openChannel(context, ref, video.channelId!),
-                        child: Avatar(video.channelAvatar, name: video.channelName),
+                        child: Avatar(video.channelAvatar, name: video.channelName, isLive: video.isLive),
                       ),
                       const SizedBox(width: 12),
                     ],
@@ -135,7 +177,7 @@ class VideoCard extends ConsumerWidget {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            videoMeta(video),
+                            videoMeta(video, compactViews: compactViews),
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: YtText.meta.copyWith(color: c.textSecondary),
@@ -258,11 +300,12 @@ class VideoRow extends ConsumerWidget {
 
 /// A 9:16 Shorts card with the title over the bottom of the thumbnail.
 class ShortCard extends ConsumerWidget {
-  const ShortCard(this.video, {super.key, this.width = 160, this.onTap});
+  const ShortCard(this.video, {super.key, this.width = 160, this.onTap, this.compactViews = false});
 
   final VideoItem video;
   final double width;
   final VoidCallback? onTap;
+  final bool compactViews;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) => FocusHighlight(
@@ -309,9 +352,9 @@ class ShortCard extends ConsumerWidget {
                           shadows: [Shadow(blurRadius: 4)],
                         ),
                       ),
-                      if (video.viewsText != null)
+                      if ((compactViews ? _compactViewCount(video.viewsText) : video.viewsText) case final views?)
                         Text(
-                          video.viewsText!,
+                          views,
                           style: const TextStyle(color: Colors.white, fontSize: 12, shadows: [Shadow(blurRadius: 4)]),
                         ),
                     ],
@@ -341,10 +384,11 @@ class ShortCard extends ConsumerWidget {
 
 /// The Shorts shelf: our Shorts glyph in red, "Shorts", and a horizontal row of 9:16 cards.
 class ShortsShelf extends StatelessWidget {
-  const ShortsShelf({super.key, required this.items, this.title = 'Shorts'});
+  const ShortsShelf({super.key, required this.items, this.title = 'Shorts', this.compactViews = false});
 
   final List<VideoItem> items;
   final String title;
+  final bool compactViews;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -369,7 +413,7 @@ class ShortsShelf extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 12),
             itemCount: items.length,
             separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (_, i) => ShortCard(items[i]),
+            itemBuilder: (_, i) => ShortCard(items[i], compactViews: compactViews),
           ),
         ),
       ],
@@ -397,7 +441,7 @@ class ChannelRow extends ConsumerWidget {
             SizedBox(
               width: YtSizes.rowThumbWidth,
               child: Center(
-                child: Avatar(channel.avatar, size: avatarSize, name: channel.name),
+                child: Avatar(channel.avatar, size: avatarSize, name: channel.name, isLive: channel.isLive),
               ),
             ),
             const SizedBox(width: 12),
@@ -613,9 +657,18 @@ class PlaylistThumb extends StatelessWidget {
 /// Videos as YouTube lays them out for the width (docs/ui.md): one full-width card per row on phones, a grid of
 /// [feedColumns] cards on tablets and TVs.
 class VideoGridSliver extends StatelessWidget {
-  const VideoGridSliver(this.videos, {super.key});
+  const VideoGridSliver(
+    this.videos, {
+    super.key,
+    this.loadDuration = false,
+    this.columnCount,
+    this.compactViews = false,
+  });
 
   final List<VideoItem> videos;
+  final bool loadDuration;
+  final int? columnCount;
+  final bool compactViews;
 
   /// The text under a grid card's thumbnail: avatar row with a two-line title and the meta line.
   static const _textHeight = 100.0;
@@ -625,9 +678,12 @@ class VideoGridSliver extends StatelessWidget {
   @override
   Widget build(BuildContext context) => SliverLayoutBuilder(
     builder: (context, constraints) {
-      final columns = feedColumns(constraints.crossAxisExtent, MediaQuery.orientationOf(context));
+      final columns = columnCount ?? feedColumns(constraints.crossAxisExtent, MediaQuery.orientationOf(context));
       if (columns == 1) {
-        return SliverList.builder(itemCount: videos.length, itemBuilder: (context, i) => VideoCard(videos[i]));
+        return SliverList.builder(
+          itemCount: videos.length,
+          itemBuilder: (context, i) => VideoCard(videos[i], loadDuration: loadDuration, compactViews: compactViews),
+        );
       }
       final cell = (constraints.crossAxisExtent - 2 * _sidePadding - (columns - 1) * _spacing) / columns;
       return SliverPadding(
@@ -640,7 +696,8 @@ class VideoGridSliver extends StatelessWidget {
             mainAxisExtent: cell * 9 / 16 + _textHeight,
           ),
           itemCount: videos.length,
-          itemBuilder: (context, i) => VideoCard(videos[i], grid: true),
+          itemBuilder: (context, i) =>
+              VideoCard(videos[i], grid: true, loadDuration: loadDuration, compactViews: compactViews),
         ),
       );
     },
@@ -650,23 +707,45 @@ class VideoGridSliver extends StatelessWidget {
 /// Videos with a Shorts shelf among them (Home, Subscriptions): after [phoneShelfAt] cards on a phone, after the
 /// first row of the grid on tablets and TVs.
 class VideosWithShortsSliver extends StatelessWidget {
-  const VideosWithShortsSliver({super.key, required this.videos, required this.shorts, required this.phoneShelfAt});
+  const VideosWithShortsSliver({
+    super.key,
+    required this.videos,
+    required this.shorts,
+    required this.phoneShelfAt,
+    this.loadDuration = false,
+    this.horizontalInsets = EdgeInsets.zero,
+  });
 
   final List<VideoItem> videos;
   final List<VideoItem> shorts;
   final int phoneShelfAt;
+  final bool loadDuration;
+  final EdgeInsets horizontalInsets;
 
   @override
   Widget build(BuildContext context) => SliverLayoutBuilder(
     builder: (context, constraints) {
       final columns = feedColumns(constraints.crossAxisExtent, MediaQuery.orientationOf(context));
       final split = math.min(videos.length, columns == 1 ? phoneShelfAt : columns);
-      return SliverMainAxisGroup(
-        slivers: [
-          VideoGridSliver(videos.sublist(0, split)),
-          if (shorts.isNotEmpty) SliverToBoxAdapter(child: ShortsShelf(items: shorts)),
-          VideoGridSliver(videos.sublist(split)),
-        ],
+      return SliverPadding(
+        padding: horizontalInsets,
+        sliver: SliverMainAxisGroup(
+          slivers: [
+            VideoGridSliver(
+              videos.sublist(0, split),
+              loadDuration: loadDuration,
+              columnCount: columns,
+              compactViews: true,
+            ),
+            if (shorts.isNotEmpty) SliverToBoxAdapter(child: ShortsShelf(items: shorts, compactViews: true)),
+            VideoGridSliver(
+              videos.sublist(split),
+              loadDuration: loadDuration,
+              columnCount: columns,
+              compactViews: true,
+            ),
+          ],
+        ),
       );
     },
   );

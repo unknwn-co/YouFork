@@ -11,6 +11,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../features/watch/fullscreen_suggestions.dart';
 import '../../features/watch/player_view.dart';
 import '../../features/watch/watch_details.dart';
 import '../../player/video_player_service.dart';
@@ -64,6 +65,7 @@ class _AppShellState extends ConsumerState<AppShell> with TickerProviderStateMix
   double _sideTravel = 1;
   double _miniHeight = 1;
   bool _rotationFullscreen = false;
+  bool _fullscreenHadLandscape = false;
   bool _autoOpenedForLandscape = false;
 
   @override
@@ -139,12 +141,15 @@ class _AppShellState extends ConsumerState<AppShell> with TickerProviderStateMix
     final form = formFactorOf(context);
     if (on) {
       final fromRotation = _rotationFullscreen;
+      _fullscreenHadLandscape = MediaQuery.orientationOf(context) == Orientation.landscape;
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
       if (mounted && ref.read(fullscreenProvider) && form != FormFactor.tv && !fromRotation) {
         await sensorLandscape();
       }
     } else {
       _rotationFullscreen = false;
+      _fullscreenHadLandscape = false;
+      await stopSensorLandscape();
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       if (mounted && !ref.read(fullscreenProvider)) {
         await SystemChrome.setPreferredOrientations(appOrientations(form));
@@ -153,8 +158,18 @@ class _AppShellState extends ConsumerState<AppShell> with TickerProviderStateMix
   }
 
   void _syncRotationFullscreen() {
-    if (Pip.instance.active.value || formFactorOf(context) != FormFactor.phone) return;
+    final form = formFactorOf(context);
+    if (Pip.instance.active.value || form == FormFactor.tv) return;
     final landscape = MediaQuery.orientationOf(context) == Orientation.landscape;
+    if (ref.read(fullscreenProvider)) {
+      if (landscape) {
+        _fullscreenHadLandscape = true;
+        _autoOpenedForLandscape = true;
+      } else if (_fullscreenHadLandscape) {
+        ref.read(fullscreenProvider.notifier).set(false);
+      }
+    }
+    if (form != FormFactor.phone) return;
     final watching = ref.read(playerPanelProvider) && ref.read(playbackProvider) != null;
     if (!landscape || !watching) {
       _autoOpenedForLandscape = false;
@@ -222,6 +237,14 @@ class _AppShellState extends ConsumerState<AppShell> with TickerProviderStateMix
             ref.read(screenLockProvider.notifier).poke();
             return true;
           }
+          if (ref.read(fullscreenChaptersProvider)) {
+            ref.read(fullscreenChaptersProvider.notifier).set(false);
+            return true;
+          }
+          if (ref.read(fullscreenSuggestionsProvider)) {
+            ref.read(fullscreenSuggestionsProvider.notifier).dismiss();
+            return true;
+          }
           ref.read(fullscreenProvider.notifier).set(false);
           return true;
         }
@@ -247,9 +270,17 @@ class _AppShellState extends ConsumerState<AppShell> with TickerProviderStateMix
           extendBody: true,
           bottomNavigationBar: fullscreen || rail ? null : IgnorePointer(child: SizedBox(height: navHeight)),
           body: fullscreen && playing != null
-              ? const ColoredBox(
+              ? ColoredBox(
                   color: Colors.black,
-                  child: _FullscreenSwipe(child: PlayerView(fullscreen: true, onMinimize: _noop)),
+                  child: FullscreenVideoLayer(
+                    child: PlayerView(
+                      fullscreen: true,
+                      onMinimize: () {
+                        if (!DeviceInfo.current.tv) ref.read(playerPanelProvider.notifier).collapse();
+                        ref.read(fullscreenProvider.notifier).set(false);
+                      },
+                    ),
+                  ),
                 )
               : LayoutBuilder(
                   builder: (context, constraints) {
@@ -263,8 +294,14 @@ class _AppShellState extends ConsumerState<AppShell> with TickerProviderStateMix
                           final t = playing == null ? 0.0 : _panel.value;
                           // The mini player floats over the content (it reserves no space), like YouTube's.
                           const m = YtSizes.miniPlayerMargin;
+                          final miniLeft = math.max(railW, media.viewPadding.left) + m;
+                          final miniRight = size.width - media.viewPadding.right - m;
+                          final miniLaneWidth = math.max(0.0, miniRight - miniLeft);
+                          final miniMaxWidth = wide
+                              ? math.min(YtSizes.miniPlayerLandscapeMaxWidth, size.height * 0.5)
+                              : YtSizes.miniPlayerMaxWidth;
                           final miniW = math
-                              .min(size.width * YtSizes.miniPlayerWidthFraction, YtSizes.miniPlayerMaxWidth)
+                              .min(miniLaneWidth, math.min(size.width * YtSizes.miniPlayerWidthFraction, miniMaxWidth))
                               .roundToDouble();
                           final miniH = miniW * 9 / 16;
                           final miniTop = size.height - navHeight - miniH - m;
@@ -273,9 +310,10 @@ class _AppShellState extends ConsumerState<AppShell> with TickerProviderStateMix
                           final full = Rect.fromLTWH(0, media.padding.top, videoW, videoW * 9 / 16);
                           _miniHeight = miniH;
                           _travel = miniTop - full.top;
-                          _sideTravel = size.width - railW - miniW - 2 * m;
+                          final miniSlide = math.max(0.0, miniLaneWidth - miniW);
+                          _sideTravel = math.max(1.0, miniSlide);
                           final mini = Rect.fromLTWH(
-                            railW + m + _sideTravel * _side.value,
+                            miniLeft + miniSlide * _side.value,
                             miniTop + _dismiss.value,
                             miniW,
                             miniH,
@@ -414,38 +452,6 @@ class _AppShellState extends ConsumerState<AppShell> with TickerProviderStateMix
   }
 }
 
-void _noop() {}
-
-/// In fullscreen a swipe down on the video leaves it, like YouTube (not while the screen is locked).
-class _FullscreenSwipe extends ConsumerStatefulWidget {
-  const _FullscreenSwipe({required this.child});
-
-  final Widget child;
-
-  @override
-  ConsumerState<_FullscreenSwipe> createState() => _FullscreenSwipeState();
-}
-
-class _FullscreenSwipeState extends ConsumerState<_FullscreenSwipe> {
-  double _pulled = 0;
-
-  @override
-  Widget build(BuildContext context) {
-    // The same detector either way, so locking doesn't rebuild the player underneath.
-    final locked = ref.watch(screenLockProvider);
-    return GestureDetector(
-      onVerticalDragStart: locked ? null : (_) => _pulled = 0,
-      onVerticalDragUpdate: locked ? null : (d) => _pulled += d.primaryDelta!,
-      onVerticalDragEnd: locked
-          ? null
-          : (d) {
-              if (_pulled > 48 || (d.primaryVelocity ?? 0) > 500) ref.read(fullscreenProvider.notifier).set(false);
-            },
-      child: widget.child,
-    );
-  }
-}
-
 /// The theme's system bars, with light status bar icons over the expanded player. Flutter's `SystemUiOverlayStyle.light`
 /// and `.dark` also paint the navigation bar black, which showed a black bar under the light watch page.
 SystemUiOverlayStyle _panelOverlay(BuildContext context, {required bool expanded}) {
@@ -506,7 +512,7 @@ class _WatchPanel extends ConsumerWidget {
       borderRadius: rounded ? const BorderRadius.vertical(top: Radius.circular(12)) : null,
       child: switch (sheet) {
         WatchSheet.description => DescriptionPanel(onClose: close),
-        WatchSheet.comments => CommentsPanel(videoId: now.video.id, onClose: close),
+        WatchSheet.comments => CommentsPanel(key: ValueKey(now.video.id), videoId: now.video.id, onClose: close),
         WatchSheet.queue => QueuePanel(onClose: close),
         WatchSheet.none => const SizedBox.shrink(),
       },

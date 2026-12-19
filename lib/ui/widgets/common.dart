@@ -52,16 +52,53 @@ class YtImage extends StatelessWidget {
 }
 
 class Avatar extends StatelessWidget {
-  const Avatar(this.url, {super.key, this.size = YtSizes.feedAvatar, this.name});
+  const Avatar(this.url, {super.key, this.size = YtSizes.feedAvatar, this.name, this.isLive = false});
 
   final String? url;
   final double size;
+  final bool isLive;
 
   /// Shows the initial when there's no picture.
   final String? name;
 
   @override
   Widget build(BuildContext context) {
+    final picture = _picture(context);
+    if (!isLive) return picture;
+    final showLabel = size >= 52;
+    return Semantics(
+      label: context.vv('Live'),
+      child: Stack(
+        alignment: Alignment.bottomCenter,
+        children: [
+          Container(
+            width: size,
+            height: size,
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(color: YtColors.liveRed, width: 2),
+            ),
+            child: ClipOval(child: picture),
+          ),
+          DecoratedBox(
+            decoration: BoxDecoration(color: YtColors.liveRed, borderRadius: BorderRadius.circular(3)),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+              child: showLabel
+                  ? Text(
+                      context.vv('Live').toUpperCase(),
+                      style: const TextStyle(color: Colors.white, fontSize: 8, fontWeight: FontWeight.w700),
+                    )
+                  : const Icon(Symbols.sensors, color: Colors.white, size: 10),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _picture(BuildContext context) {
     if (url == null) {
       return CircleAvatar(
         radius: size / 2,

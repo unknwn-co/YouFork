@@ -5,4 +5,4 @@
      audio_service throws without its icon, so the media session never updated (no notification, no lock screen
      controls). -->
 <resources xmlns:tools="http://schemas.android.com/tools"
-    tools:keep="@drawable/youfork_mark,@drawable/audio_service_*" />
+    tools:keep="@drawable/youfork_mark,@drawable/audio_service_*,@drawable/media_control_*" />

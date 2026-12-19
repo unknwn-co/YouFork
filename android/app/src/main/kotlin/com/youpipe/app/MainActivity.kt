@@ -20,6 +20,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : AudioServiceActivity() {
+    private var subscriptionNotifications: SubscriptionNotifications? = null
     private var pipChannel: MethodChannel? = null
 
     /** Set by Dart while a video plays on the watch page: leaving the app then shrinks it to picture-in-picture. */
@@ -58,6 +59,7 @@ class MainActivity : AudioServiceActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        subscriptionNotifications = SubscriptionNotifications(this, messenger).also { it.accept(intent) }
         Googlevideo.attach(this)
         StreamExtractorChannel.register(messenger)
         PlaybackProxy.register(messenger)
@@ -86,6 +88,11 @@ class MainActivity : AudioServiceActivity() {
                     }
                 }
             }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        subscriptionNotifications?.accept(intent)
     }
 
     private fun Rational.clamp(): Rational {
@@ -150,8 +157,24 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun onDestroy() {
+        SystemChannel.stopLandscape()
         unregisterReceiver(pipActionReceiver)
         super.onDestroy()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        SubscriptionAlertWorker.activityResumed = true
+    }
+
+    override fun onPause() {
+        SubscriptionAlertWorker.activityResumed = false
+        super.onPause()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        SubscriptionAlertWorker.checkAfterLeaving(applicationContext)
     }
 
     override fun onUserLeaveHint() {

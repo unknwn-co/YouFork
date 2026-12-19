@@ -76,7 +76,7 @@ class InnerTube {
   static const _client = YouTubeClient.web;
   static const _base = 'https://www.youtube.com/youtubei/v1/';
 
-  Future<Json> _post(String endpoint, Json body, {(String, int, String?)? accountOverride}) async {
+  Future<Json> _post(String endpoint, Json body, {(String, int, String?)? accountOverride, bool dump = true}) async {
     try {
       final context = _client.context(hl: hl, gl: gl, visitorData: visitorData, version: clientVersion);
       final pageId = accountOverride == null ? channelSession.$2 : accountOverride.$3;
@@ -92,7 +92,7 @@ class InnerTube {
         ),
       );
       final data = res.data ?? const {};
-      debugDump?.call(endpoint, data);
+      if (dump) debugDump?.call(endpoint, data);
       visitorData ??= nav<String>(data, ['responseContext', 'visitorData']);
       return data;
     } on DioException catch (e) {
@@ -135,6 +135,11 @@ class InnerTube {
   /// The watch page's related videos.
   Future<Paged<YtItem>> related(String videoId) async => parseNextRelated(await _post('next', {'videoId': videoId}));
 
+  Future<({Paged<YtItem> related, List<Chapter> chapters})> watchPage(String videoId) async {
+    final data = await _post('next', {'videoId': videoId});
+    return (related: parseNextRelated(data), chapters: parseWatchChapters(data));
+  }
+
   Future<Paged<YtItem>> nextContinuation(String token) async => parseList(await _post('next', {'continuation': token}));
 
   /// The first page of a video's comments (Top comments).
@@ -148,9 +153,101 @@ class InnerTube {
   Future<CommentsPage> commentsContinuation(String token) async =>
       parseComments(await _post('next', {'continuation': token}));
 
+  Future<CommentData?> postComment(String params, String text, {bool reply = false}) async {
+    final sessionCookie = cookie;
+    if (sessionCookie == null || !isSignedInCookie(sessionCookie)) {
+      throw InnerTubeException('Sign-in required', statusCode: 401);
+    }
+    final content = text.trim();
+    if (params.isEmpty || content.isEmpty) throw ArgumentError('A comment token and text are required');
+    final result = await _post(
+      reply ? 'comment/create_comment_reply' : 'comment/create_comment',
+      {if (reply) 'createReplyParams': params else 'createCommentParams': params, 'commentText': content},
+      accountOverride: (sessionCookie, channelSession.$1, channelSession.$2),
+      dump: false,
+    );
+    final created = parseCreatedComment(result, content);
+    if (result['status'] == 'STATUS_SUCCEEDED' || (result['status'] == null && created != null)) return created;
+    throw InnerTubeException('YouTube did not confirm the comment');
+  }
+
+  Future<void> editComment(String videoId, CommentData comment, String text) async {
+    final session = _commentOwnerSession(comment);
+    final content = text.trim();
+    if (content.isEmpty) throw ArgumentError('A comment needs text');
+    final params = comment.editParams ?? base64Encode([..._commentField(1, comment.id), ..._commentField(4, videoId)]);
+    final result = await _post(
+      'comment/update_comment',
+      {'updateCommentParams': params, 'commentText': content},
+      accountOverride: session,
+      dump: false,
+    );
+    if (result['status'] != 'STATUS_SUCCEEDED' && parseCreatedComment(result, content)?.id != comment.id) {
+      throw InnerTubeException('YouTube did not confirm the edit');
+    }
+  }
+
+  Future<void> deleteComment(String videoId, CommentData comment) async {
+    final session = _commentOwnerSession(comment);
+    final action =
+        comment.deleteAction ??
+        Uri.encodeComponent(base64Encode([8, 6, 16, 2, ..._commentField(3, comment.id), ..._commentField(5, videoId)]));
+    final result = await _post(
+      'comment/perform_comment_action',
+      {
+        'actions': [action],
+      },
+      accountOverride: session,
+      dump: false,
+    );
+    if (result['status'] != 'STATUS_SUCCEEDED' && !commentRemovalConfirmed(result, comment.id)) {
+      throw InnerTubeException('YouTube did not confirm the deletion');
+    }
+  }
+
+  (String, int, String?) _commentOwnerSession(CommentData comment) {
+    final sessionCookie = cookie;
+    if (sessionCookie == null || !isSignedInCookie(sessionCookie) || !comment.isOwn || comment.id.isEmpty) {
+      throw InnerTubeException('The active channel does not own this comment', statusCode: 403);
+    }
+    return (sessionCookie, channelSession.$1, channelSession.$2);
+  }
+
+  // Length-delimited fields in the WEB comment action parameters.
+  List<int> _commentField(int field, String value) {
+    final bytes = utf8.encode(value);
+    var length = bytes.length;
+    final output = [field << 3 | 2];
+    while (length > 127) {
+      output.add(length & 127 | 128);
+      length >>= 7;
+    }
+    return [...output, length, ...bytes];
+  }
+
+  Future<String?> resolveChannelHandle(String handle) async {
+    if (!handle.startsWith('@') || handle.length < 2) return null;
+    final url = Uri.https('www.youtube.com', '/$handle');
+    final data = await _post('navigation/resolve_url', {'url': url.toString()});
+    final id = nav<String>(data, ['endpoint', 'browseEndpoint', 'browseId']);
+    return id != null && RegExp(r'^UC[A-Za-z0-9_-]{22}$').hasMatch(id) ? id : null;
+  }
+
   /// A channel page; [params] picks a tab (from [ChannelPage.tabs]), Home when null.
   Future<ChannelPage> channel(String channelId, {String? params}) async =>
-      parseChannel(await _post('browse', {'browseId': channelId, 'params': ?params}), channelId);
+      parseChannel(await _post('browse', {'browseId': channelId, 'params': ?params}, dump: !signedIn), channelId);
+
+  static const videosTabParams = 'EgZ2aWRlb3PyBgQKAjoA';
+
+  /// Duration badges from the first page of a channel's Videos tab.
+  Future<Map<String, String>> channelVideoDurations(String channelId) async {
+    // The WEB Videos tab params from the channel browse response.
+    final page = await channel(channelId, params: videosTabParams);
+    return {
+      for (final video in page.content.entries.allItems.whereType<VideoItem>())
+        if (!video.isLive) video.id: ?video.durationText,
+    };
+  }
 
   /// More of a browse list (channel tab, playlist), or a channel tab re-sorted by a [SortChip.token].
   Future<FeedPage> browseContinuation(String token) async =>
@@ -174,6 +271,22 @@ class InnerTube {
   /// An account feed as entries: `FEhistory`, `FElibrary`, `FEchannels` (subscriptions list), `FEsubscriptions`…
   Future<FeedPage> accountFeed(String browseId) async => parseFeedPage(await _post('browse', {'browseId': browseId}));
 
+  Future<Paged<YouTubeNotice>> notifications({String? continuation}) async {
+    final sessionCookie = cookie;
+    if (sessionCookie == null || !isSignedInCookie(sessionCookie)) return const Paged([], null);
+    return parseNotifications(
+      await _post(
+        'browse',
+        {if (continuation == null) 'browseId': 'FEnotifications_inbox' else 'continuation': continuation},
+        accountOverride: (sessionCookie, channelSession.$1, channelSession.$2),
+        dump: false,
+      ),
+    );
+  }
+
+  Future<VideoItem?> notificationVideo(String videoId) async =>
+      parseNotificationVideo(await _post('next', {'videoId': videoId}, dump: false), videoId);
+
   /// The account's subscribed channels (`FEchannels`: a shelf of `channelRenderer`s). When it has none, the page
   /// holds only its sort menu, so the web sidebar (`guide`) is checked as well before reporting none.
   Future<FeedPage> subscribedChannels() async {
@@ -186,10 +299,14 @@ class InnerTube {
     'target': {'videoId': videoId},
   });
 
-  Future<void> subscribe(String channelId, {bool subscribe = true}) =>
+  Future<void> subscribe(String channelId, {bool subscribe = true, String? params}) =>
       _post(subscribe ? 'subscription/subscribe' : 'subscription/unsubscribe', {
         'channelIds': [channelId],
-      });
+        'params': ?params,
+      }, dump: false);
+
+  Future<void> setChannelBell(String params) =>
+      _post('notification/modify_channel_preference', {'params': params}, dump: false);
 
   /// Adds to or removes from an account playlist (`WL` is Watch later).
   Future<void> editPlaylist(String playlistId, String videoId, {bool add = true}) => _post('browse/edit_playlist', {

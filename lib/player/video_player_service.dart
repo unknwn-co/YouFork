@@ -362,13 +362,20 @@ class VideoPlayerService {
   /// A downloaded file first; then live → HLS; otherwise the HD manifest, falling back to the muxed stream if
   /// ExoPlayer rejects it.
   Future<(VideoPlayerController, VideoSource)> _openController(VideoInfo i) async {
-    final options = VideoPlayerOptions(allowBackgroundPlayback: true);
     final local = localVideo?.call(i.videoId);
     if (local != null && File(local.path).existsSync()) {
-      final c = VideoPlayerController.file(File(local.path), videoPlayerOptions: options);
+      final c = VideoPlayerController.file(
+        File(local.path),
+        videoPlayerOptions: VideoPlayerOptions(allowBackgroundPlayback: true),
+      );
       await c.initialize().timeout(_initTimeout);
       return (c, VideoSource.file);
     }
+    final options = VideoPlayerOptions(
+      allowBackgroundPlayback: true,
+      // Keep recent streaming segments available for backward chapter jumps and rewinds.
+      backBufferDurationMs: i.isLive ? null : const Duration(minutes: 1).inMilliseconds,
+    );
     if (i.isLive && i.hlsUrl != null) {
       final c = HlsVideoPlayerController(
         Uri.parse(i.hlsUrl!),
@@ -497,10 +504,12 @@ class YouPipeAudioHandler extends BaseAudioHandler with SeekHandler {
     playbackState.add(
       old.copyWith(
         controls: [
-          MediaControl.skipToPrevious,
-          playing ? MediaControl.pause : MediaControl.play,
-          MediaControl.skipToNext,
-          MediaControl.stop,
+          MediaControl.skipToPrevious.copyWith(androidIcon: 'drawable/media_control_skip_previous'),
+          if (playing)
+            MediaControl.pause.copyWith(androidIcon: 'drawable/media_control_pause')
+          else
+            MediaControl.play.copyWith(androidIcon: 'drawable/media_control_play_arrow'),
+          MediaControl.skipToNext.copyWith(androidIcon: 'drawable/media_control_skip_next'),
         ],
         systemActions: const {MediaAction.seek, MediaAction.seekForward, MediaAction.seekBackward},
         androidCompactActionIndices: const [0, 1, 2],
@@ -536,7 +545,9 @@ class YouPipeAudioHandler extends BaseAudioHandler with SeekHandler {
       // A new video started meanwhile.
       if (_itemId != null) return;
     }
-    playbackState.add(playbackState.value.copyWith(playing: false, processingState: AudioProcessingState.idle));
+    playbackState.add(
+      playbackState.value.copyWith(playing: false, controls: const [], processingState: AudioProcessingState.idle),
+    );
   }
 
   static const _detachDelay = Duration(milliseconds: 500);
