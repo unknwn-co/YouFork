@@ -2,6 +2,12 @@
 
 AudioVerse Native starts sign-in at `https://www.youtube.com/signin?next=%2F`, which redirects to Google. It does not register the upstream GitHub Releases updater or Cast channel. Their upstream implementations are documented below for reference.
 
+### Experimental TV companion
+
+The optional Wi-Fi search uses the Android channel `youfork/dial_discovery` to check the active network. It sends an SSDP DIAL discovery datagram and reads the description and YouTube application status over HTTP from the responding private IPv4 address. It follows no redirects and makes no launch requests. Only running DIAL apps that expose a screen identifier can be linked without a code.
+
+The Android TV code is submitted to `POST https://www.youtube.com/api/lounge/pairing/get_screen`. On reconnect the client exchanges the previously linked screen identifier for a temporary token via `POST /api/lounge/pairing/get_lounge_token_batch`. The companion uses `GET /api/lounge/bc/bind` for media events and `POST /api/lounge/bc/bind` to establish the session and send playback controls. Its HTTP client is separate from the account client and does not send Google cookies. Redirects are disabled for these requests. A separate public `GET https://www.youtube.com/oembed` provides the title and channel for the current video when available.
+
 The native account switcher uses InnerTube `account/accounts_list` with the saved session. Selecting a channel follows YouTube's `/signin` channel-switch navigation in the existing WebView cookie jar without displaying that WebView. The app verifies the selected account through `account/account_menu` or the active item from a fresh account list.
 
 Every network API and native channel YouPipe talks to. Nothing here is secret, and the app has no API keys. **Never add real cookies, tokens or signed-in responses to this page.**

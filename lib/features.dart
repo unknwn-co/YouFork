@@ -17,6 +17,9 @@ import 'features/settings/settings_screen.dart';
 import 'features/sponsorblock/sponsorblock.dart';
 import 'features/subscriptions/import_export.dart';
 import 'features/subscriptions/subscriptions_screen.dart';
+import 'features/tv_companion/tv_companion_controller.dart';
+import 'features/tv_companion/tv_companion_sheet.dart';
+import 'features/watch/player_view.dart';
 import 'features/watch/seek_bar.dart';
 import 'features/you/you_screen.dart';
 import 'ui/router.dart';
@@ -58,4 +61,9 @@ void registerFeatures() {
 
   // Import / export subscriptions (Google Takeout, NewPipe).
   ChannelsScreen.extraActions.add(subscriptionsMenu);
+
+  // A separate remote session for a TV the user linked by code.
+  rootProviders.add(tvCompanionProvider);
+  topBarExtraActions.add(TvCompanionButton.new);
+  playerCastButton = TvCompanionButton.new;
 }

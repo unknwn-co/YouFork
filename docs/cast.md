@@ -2,6 +2,22 @@
 
 AudioVerse Native does not register Cast discovery, controls, or its Android channel. This page describes upstream YouPipe.
 
+## YouFork TV companion
+
+YouTube's official companion can detect its TV player when both devices use the same account. AudioVerse TV loads YouTube's TV web client, so the official Android app can recognize it. YouTube's documented Data API does not expose that active companion session.
+
+YouFork's experimental companion uses the TV's explicit **Link with TV code** flow. The user enters the code once and YouFork stores the resulting screen identifier in secure storage. On foreground startup it reconnects to the linked screen and listens for the active video's state. A bottom sheet is available from the top bar and the mobile player and controls only the TV. Playback continues on the TV when the sheet closes. The screen identifier is independent of the Google login and can be forgotten from the sheet.
+
+The protocol is undocumented and compatibility must be verified on the target TV. A public oEmbed lookup supplies title and channel when available. The companion needs a fresh code if the link is revoked from the TV.
+
+The **Find TVs on Wi-Fi** button lists DIAL devices that answer the local search. A user can select a TV that reports a running YouTube session with an identifier. Other devices appear with the reason they cannot be linked. This lookup uses a per-request HTTP exception for the verified LAN peer because DIAL device endpoints use plain HTTP.
+
+References: [YouTube companion](https://support.google.com/youtube/answer/7640706?co=GENIE.Platform%3DAndroid) and [Lounge protocol observations](https://pypi.org/project/ytlounge/).
+
+For an on-device comparison, run `python tool/probe_tv_companion.py --dial --serial <adb-serial>` with YouTube open on the phone. The probe inspects the official app's visible panel and queries the DIAL devices the computer can discover. It reports whether a screen identifier is present. Use `--compare-cellular` only when the phone may briefly lose Wi-Fi. It checks the panel over cellular before and after reopening YouTube and restores Wi-Fi in a cleanup step. A LAN result alone does not establish whether the same-account feature uses DIAL.
+
+## Upstream Cast
+
 Ported from YouPipe Music (see its `docs/cast.md` for the protocol details) and adapted for video.
 
 - **Devices:**

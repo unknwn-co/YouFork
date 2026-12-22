@@ -59,6 +59,15 @@ class MainActivity : AudioServiceActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        MethodChannel(messenger, "youfork/dial_discovery").setMethodCallHandler { call, result ->
+            if (call.method != "wifi") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            val connectivity = getSystemService(android.net.ConnectivityManager::class.java)
+            val capabilities = connectivity?.getNetworkCapabilities(connectivity.activeNetwork)
+            result.success(capabilities?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true)
+        }
         subscriptionNotifications = SubscriptionNotifications(this, messenger).also { it.accept(intent) }
         Googlevideo.attach(this)
         StreamExtractorChannel.register(messenger)

@@ -8,6 +8,7 @@ import '../../ui/language.dart';
 import '../../providers.dart';
 import '../../ui/theme/yt_theme.dart';
 import '../../ui/widgets/common.dart';
+import '../tv_companion/tv_companion_controller.dart';
 
 /// Extra settings sections registered by later features (SponsorBlock, downloads, account, updates).
 final settingsExtraSections = <Widget Function(BuildContext, WidgetRef)>[];
@@ -35,6 +36,7 @@ class SettingsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(settingsProvider);
     final ctl = ref.read(settingsProvider.notifier);
+    final tvCompanion = ref.watch(tvCompanionProvider);
     final c = context.yt;
     final languages = {
       AppLanguage.system: context.vv('Use device language'),
@@ -45,24 +47,36 @@ class SettingsScreen extends ConsumerWidget {
       padding: const EdgeInsets.fromLTRB(16, 20, 16, 4),
       child: Text(
         t,
-        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: c.textSecondary),
+        style: TextStyle(
+          fontSize: 14,
+          fontWeight: FontWeight.w500,
+          color: c.textSecondary,
+        ),
       ),
     );
-    Future<T?> pick<T>(String title, Map<T, String> options, T selected) => showDialog<T>(
-      context: context,
-      builder: (d) => SimpleDialog(
-        title: Text(title),
-        children: [
-          for (final e in options.entries)
-            ChoiceTile(title: e.value, selected: e.key == selected, onTap: () => Navigator.pop(d, e.key)),
-        ],
-      ),
-    );
+    Future<T?> pick<T>(String title, Map<T, String> options, T selected) =>
+        showDialog<T>(
+          context: context,
+          builder: (d) => SimpleDialog(
+            title: Text(title),
+            children: [
+              for (final e in options.entries)
+                ChoiceTile(
+                  title: e.value,
+                  selected: e.key == selected,
+                  onTap: () => Navigator.pop(d, e.key),
+                ),
+            ],
+          ),
+        );
 
     return Scaffold(
       appBar: AppBar(
         title: Text(context.vv('Settings')),
-        leading: IconButton(onPressed: () => context.pop(), icon: const Icon(Symbols.arrow_back)),
+        leading: IconButton(
+          onPressed: () => context.pop(),
+          icon: const Icon(Symbols.arrow_back),
+        ),
       ),
       body: MaxContentWidth(
         child: ListView(
@@ -88,7 +102,11 @@ class SettingsScreen extends ConsumerWidget {
               title: Text(context.vv('Language')),
               subtitle: Text(languages[s.language]!),
               onTap: () async {
-                final v = await pick(context.vv('Language'), languages, s.language);
+                final v = await pick(
+                  context.vv('Language'),
+                  languages,
+                  s.language,
+                );
                 if (v != null) await ctl.setLanguage(v);
               },
             ),
@@ -98,7 +116,9 @@ class SettingsScreen extends ConsumerWidget {
               onTap: () async {
                 final v = await pick(
                   context.vv('Location'),
-                  _regions.map((code, name) => MapEntry(code, context.vv(name))),
+                  _regions.map(
+                    (code, name) => MapEntry(code, context.vv(name)),
+                  ),
                   s.gl,
                 );
                 if (v != null) await ctl.update(s.copyWith(gl: v));
@@ -106,9 +126,31 @@ class SettingsScreen extends ConsumerWidget {
             ),
             SwitchListTile(
               title: Text(context.vv('Picture-in-picture')),
-              subtitle: Text(context.vv('Keep watching in a small window when you leave the app')),
+              subtitle: Text(
+                context.vv(
+                  'Keep watching in a small window when you leave the app',
+                ),
+              ),
               value: s.pip,
               onChanged: (v) => ctl.update(s.copyWith(pip: v)),
+            ),
+            ListenableBuilder(
+              listenable: tvCompanion,
+              builder: (context, _) => SwitchListTile(
+                title: Text(context.vv('TV companion')),
+                value: tvCompanion.enabled,
+                onChanged: tvCompanion.busy
+                    ? null
+                    : (value) async {
+                        final saved = await tvCompanion.setEnabled(value);
+                        if (!saved && context.mounted) {
+                          showSnack(
+                            context,
+                            context.vv('Could not save TV companion setting'),
+                          );
+                        }
+                      },
+              ),
             ),
             const Divider(),
             // Autoplay is switched in the player, like YouTube (docs/playback.md).
@@ -116,11 +158,16 @@ class SettingsScreen extends ConsumerWidget {
             SwitchListTile(
               title: Text(context.vv('Swipe down to exit fullscreen')),
               value: s.swipeDownExitsFullscreen,
-              onChanged: (v) => ctl.update(s.copyWith(swipeDownExitsFullscreen: v)),
+              onChanged: (v) =>
+                  ctl.update(s.copyWith(swipeDownExitsFullscreen: v)),
             ),
             SwitchListTile(
               title: Text(context.vv('More videos')),
-              subtitle: Text(context.vv('Show suggestions in fullscreen when swiping up or when a video ends')),
+              subtitle: Text(
+                context.vv(
+                  'Show suggestions in fullscreen when swiping up or when a video ends',
+                ),
+              ),
               value: s.fullscreenMoreVideos,
               onChanged: (v) => ctl.update(s.copyWith(fullscreenMoreVideos: v)),
             ),
@@ -155,26 +202,31 @@ class SettingsScreen extends ConsumerWidget {
               title: Text(context.vv('Clear watch history')),
               onTap: () async {
                 await ref.read(libraryProvider).clearHistory();
-                if (context.mounted) showSnack(context, context.vv('Watch history cleared'));
+                if (context.mounted)
+                  showSnack(context, context.vv('Watch history cleared'));
               },
             ),
             ListTile(
               title: Text(context.vv('Clear search history')),
               onTap: () async {
                 await ref.read(libraryProvider).clearSearches();
-                if (context.mounted) showSnack(context, context.vv('Search history cleared'));
+                if (context.mounted)
+                  showSnack(context, context.vv('Search history cleared'));
               },
             ),
             const Divider(),
             header(context.vv('About')),
             ListTile(
               title: Text(context.vv('Open source licenses')),
-              onTap: () => showLicensePage(context: context, applicationName: 'YouFork'),
+              onTap: () =>
+                  showLicensePage(context: context, applicationName: 'YouFork'),
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
               child: Text(
-                context.vv('YouFork is based on YouPipe and is independent of YouTube and Google.'),
+                context.vv(
+                  'YouFork is based on YouPipe and is independent of YouTube and Google.',
+                ),
                 style: TextStyle(color: c.textSecondary, fontSize: 12),
               ),
             ),
